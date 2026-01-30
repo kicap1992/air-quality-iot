@@ -1,0 +1,228 @@
+/*********************************************************
+ * ESP32 + MQ135 + MQ7 + OLED SSD1306 + SIM800L
+ * GSM HTTP GET → http://k-dummy.my.id:8080/
+ * Bahasa Indonesia | Client-ready
+ *********************************************************/
+
+// ================== TINYGSM (MUST BE FIRST) ==================
+#define TINY_GSM_MODEM_SIM800
+#define TINY_GSM_RX_BUFFER 650
+
+#include <Arduino.h>
+#include <Wire.h>
+#include <TinyGsmClient.h>
+#include <MQUnifiedsensor.h>
+#include <Adafruit_GFX.h>
+#include <Adafruit_SSD1306.h>
+
+// ================== SERIAL ==================
+#define SerialMon Serial
+
+// ================== SIM800L =================
+#define MODEM_RX 16 // ESP32 GPIO16 ← SIM800L TX
+#define MODEM_TX 17 // ESP32 GPIO17 → SIM800L RX (via resistor)
+
+HardwareSerial SerialAT(2);
+TinyGsm modem(SerialAT);
+TinyGsmClient client(modem);
+
+// APN Indonesia (change if needed)
+const char apn[] = "internet";
+const char user[] = "";
+const char pass[] = "";
+
+// Server
+const char server[] = "k-dummy.my.id";
+const int port = 8080;
+
+// ================== OLED ====================
+#define SCREEN_WIDTH 128
+#define SCREEN_HEIGHT 64
+#define OLED_ADDR 0x3C
+Adafruit_SSD1306 display(SCREEN_WIDTH, SCREEN_HEIGHT, &Wire, -1);
+
+// ================== MQ SENSOR ===============
+#define BOARD "ESP-32"
+#define VOLTAGE 3.3
+#define ADC_BITS 12
+#define PIN_MQ135 34
+#define PIN_MQ7 35
+
+#define RATIO_CLEAN_MQ135 3.6
+#define RATIO_CLEAN_MQ7 27.5
+
+MQUnifiedsensor MQ135(BOARD, VOLTAGE, ADC_BITS, PIN_MQ135, "MQ-135");
+MQUnifiedsensor MQ7(BOARD, VOLTAGE, ADC_BITS, PIN_MQ7, "MQ-7");
+
+// ================== HELPER ==================
+void oledStatus(const String &msg)
+{
+  display.clearDisplay();
+  display.setCursor(0, 0);
+  display.println("STATUS GSM:");
+  display.println(msg);
+  display.display();
+}
+
+float readAverage(MQUnifiedsensor &s)
+{
+  float sum = 0;
+  for (int i = 0; i < 5; i++)
+  {
+    s.update();
+    sum += s.readSensor();
+    delay(50);
+  }
+  return sum / 5;
+}
+
+void logSerial(const String &msg)
+{
+  SerialMon.println(msg);
+}
+
+// =============================================================
+void setup()
+{
+  SerialMon.begin(115200);
+  delay(1000);
+
+  SerialMon.println("=================================");
+  SerialMon.println(" ESP32 + MQ + SIM800L START ");
+  SerialMon.println("=================================");
+
+  // OLED
+  Wire.begin(21, 22);
+  display.begin(SSD1306_SWITCHCAPVCC, OLED_ADDR);
+  display.setTextSize(1);
+  display.setTextColor(SSD1306_WHITE);
+
+  oledStatus("Init GSM...");
+  logSerial("[OLED] Init GSM...");
+
+  // SIM800L UART
+  SerialMon.println("[GSM] Init UART...");
+  SerialAT.begin(9600, SERIAL_8N1, MODEM_RX, MODEM_TX);
+  delay(3000);
+
+  SerialMon.println("[GSM] Restart modem...");
+  if (!modem.restart())
+  {
+    SerialMon.println("[ERROR] Modem restart failed!");
+    oledStatus("MODEM FAIL");
+    while (1);
+  }
+
+  SerialMon.println("[GSM] Waiting for network...");
+  oledStatus("Cari jaringan...");
+  if (!modem.waitForNetwork())
+  {
+    SerialMon.println("[ERROR] No network!");
+    oledStatus("NO SIGNAL");
+    while (1);
+  }
+
+  SerialMon.println("[GSM] Network OK");
+
+  SerialMon.println("[GSM] Connecting GPRS...");
+  oledStatus("GPRS connect...");
+  if (!modem.gprsConnect(apn, user, pass))
+  {
+    SerialMon.println("[ERROR] GPRS failed!");
+    oledStatus("GPRS FAIL");
+    while (1);
+  }
+
+  SerialMon.println("[GSM] GPRS CONNECTED");
+  oledStatus("GSM READY");
+  delay(1500);
+
+  // MQ init
+  SerialMon.println("[MQ] Init MQ135 & MQ7");
+
+  MQ135.setRegressionMethod(1);
+  MQ135.init();
+  MQ135.setR0(10);
+
+  MQ7.setRegressionMethod(1);
+  MQ7.init();
+  MQ7.setR0(10);
+
+  SerialMon.println("[SYSTEM] Setup complete!");
+}
+
+
+// =============================================================
+void loop()
+{
+  SerialMon.println("\n===== LOOP START =====");
+
+  // MQ135 → CO2
+  MQ135.setA(110.47);
+  MQ135.setB(-2.862);
+  float co2 = readAverage(MQ135);
+  if (co2 < 0) co2 = 0;
+
+  // MQ135 → Benzene
+  MQ135.setA(605.18);
+  MQ135.setB(-3.937);
+  float bz = readAverage(MQ135);
+  if (bz < 0) bz = 0;
+
+  // MQ7 → CO
+  MQ7.setA(99.042);
+  MQ7.setB(-1.518);
+  float co = readAverage(MQ7);
+  if (co < 0) co = 0;
+
+  int aq = constrain(100 - (co2 / 50) - (co * 2) - (bz * 3), 0, 100);
+
+  // ===== SERIAL SENSOR LOG =====
+  SerialMon.println("[SENSOR]");
+  SerialMon.print("CO2 : "); SerialMon.print(co2); SerialMon.println(" ppm");
+  SerialMon.print("CO  : "); SerialMon.print(co);  SerialMon.println(" ppm");
+  SerialMon.print("BZ  : "); SerialMon.print(bz);  SerialMon.println(" ppm");
+  SerialMon.print("AQ  : "); SerialMon.print(aq);  SerialMon.println(" %");
+
+  // OLED
+  display.clearDisplay();
+  display.setCursor(0, 0);
+  display.printf("CO2: %.0f ppm\n", co2);
+  display.printf("CO : %.1f ppm\n", co);
+  display.printf("BZ : %.1f ppm\n", bz);
+  display.printf("AQ : %d%%\n", aq);
+  display.display();
+
+  // ===== SEND TO SERVER =====
+  SerialMon.println("[HTTP] Sending data...");
+  oledStatus("Kirim data...");
+
+  if (client.connect(server, port))
+  {
+    String url = "/api/update?";
+    url += "CO2=" + String(co2);
+    url += "&CO=" + String(co);
+    url += "&BZ=" + String(bz);
+    url += "&AQ=" + String(aq);
+
+    SerialMon.print("[HTTP] GET ");
+    SerialMon.println(url);
+
+    client.print(String("GET ") + url + " HTTP/1.1\r\n");
+    client.print("Host: k-dummy.my.id\r\n");
+    client.print("Connection: close\r\n\r\n");
+
+    SerialMon.println("[HTTP] Data sent!");
+    oledStatus("TERKIRIM");
+  }
+  else
+  {
+    SerialMon.println("[ERROR] Server connection failed!");
+    oledStatus("GAGAL KIRIM");
+  }
+
+  client.stop();
+  SerialMon.println("===== LOOP END =====");
+
+  delay(15000);
+}
