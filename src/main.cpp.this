@@ -110,7 +110,8 @@ void setup()
   {
     SerialMon.println("[ERROR] Modem restart failed!");
     oledStatus("MODEM FAIL");
-    while (1);
+    // ESP.restart();
+    ESP.restart();
   }
 
   SerialMon.println("[GSM] Waiting for network...");
@@ -119,7 +120,7 @@ void setup()
   {
     SerialMon.println("[ERROR] No network!");
     oledStatus("NO SIGNAL");
-    while (1);
+    ESP.restart();
   }
 
   SerialMon.println("[GSM] Network OK");
@@ -130,7 +131,7 @@ void setup()
   {
     SerialMon.println("[ERROR] GPRS failed!");
     oledStatus("GPRS FAIL");
-    while (1);
+    ESP.restart();
   }
 
   SerialMon.println("[GSM] GPRS CONNECTED");
